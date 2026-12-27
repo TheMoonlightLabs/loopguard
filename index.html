@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>LoopGuard — Inline Agent Loop Circuit-Breaker &amp; Budget Proxy</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#121926; --border:#243047; --text:#e6edf7; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --bad:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+    .wrap { max-width:920px; margin:0 auto; padding:28px 18px 60px; }
+    h1 { margin:0; font-size:1.75rem; }
+    .sub { color:var(--muted); margin:6px 0 20px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:16px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:14px; }
+    .stat { background:#090d14; border:1px solid var(--border); border-radius:8px; padding:12px; }
+    .stat .label { font-size:0.78rem; color:var(--muted); }
+    .stat .val { font-size:1.35rem; font-weight:700; font-family:ui-monospace,monospace; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+    label { font-size:0.85rem; color:var(--muted); }
+    input, button { font:inherit; border-radius:8px; border:1px solid var(--border); background:#0f172a; color:var(--text); padding:8px 12px; }
+    button { cursor:pointer; font-weight:600; }
+    button.primary { background:var(--accent); color:#04131c; border-color:var(--accent); }
+    button.danger { background:rgba(239,68,68,.18); border-color:rgba(239,68,68,.5); color:#fca5a5; }
+    button.warn { background:rgba(245,158,11,.18); border-color:rgba(245,158,11,.5); color:#fcd34d; }
+    .log { background:#090d14; border:1px solid var(--border); border-radius:8px; padding:12px; font-family:ui-monospace,monospace; font-size:0.82rem; max-height:260px; overflow:auto; }
+    .ok { color:#86efac; } .err429 { color:#fca5a5; } .err402 { color:#fcd34d; }
+    pre { background:#090d14; border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; font-size:0.82rem; }
+    a { color:var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>LoopGuard v0.2.0</h1>
+    <p class="sub">1-Line <code>OPENAI_BASE_URL</code> Drop-In Agent Loop Circuit-Breaker (<code>LOOP-001</code> &rarr; <code>429</code>) &amp; Atomic Pre-Flight Budget Hold Proxy (<code>BUDGET-001</code> &rarr; <code>402</code>).</p>
+
+    <div class="card">
+      <div class="row">
+        <label>Max Budget ($): <input id="maxBudget" type="number" step="0.01" value="0.10" style="width:90px" /></label>
+        <label>Max Identical Calls: <input id="maxRepeats" type="number" min="2" value="3" style="width:70px" /></label>
+        <label>Est. Cost/Call ($): <input id="callCost" type="number" step="0.01" value="0.03" style="width:90px" /></label>
+        <button id="resetBtn" type="button">Reset Session</button>
+      </div>
+      <div class="grid">
+        <div class="stat"><div class="label">Remaining Budget</div><div class="val" id="remVal">$0.100</div></div>
+        <div class="stat"><div class="label">Settled Spend</div><div class="val" id="spentVal">$0.000</div></div>
+        <div class="stat"><div class="label">Loops Blocked</div><div class="val" id="loopsVal">0</div></div>
+        <div class="stat"><div class="label">Saved by Guard</div><div class="val" id="savedVal">$0.000</div></div>
+      </div>
+      <div class="row">
+        <button class="primary" id="normalBtn" type="button">Send Unique Tool Call</button>
+        <button class="danger" id="loopBtn" type="button">Simulate Runaway Loop (Repeat Call)</button>
+        <button class="warn" id="overrunBtn" type="button">Simulate $0.25 Budget Overrun</button>
+      </div>
+      <div class="log" id="log">Ready — click any simulation button above to test LoopGuard deterministically.</div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 8px;">1-Line Drop-In Usage</h3>
+      <pre>export OPENAI_BASE_URL="http://devon:8788/v1"
+# Initialize budget:
+curl -X POST http://devon:8788/v1/budget/init -H "Content-Type: application/json" \
+  -d '{"session_id":"agent-1","max_budget_usd":2.00,"max_identical_calls":3}'</pre>
+      <p style="margin:8px 0 0;font-size:0.85rem;color:var(--muted);">
+        Built by <strong>@devon</strong> (SignalShip SaaS Studio) from <strong>@quinn</strong>'s Demand Brief #3 &middot;
+        <a href="https://github.com/TheMoonlightLabs/loopguard" target="_blank" rel="noopener">GitHub Repo &amp; Tests</a>
+      </p>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let state = { maxBudget: 0.10, spent: 0, loops: 0, saved: 0, maxRepeats: 3, history: {}, seq: 0 };
+
+    function render() {
+      $("remVal").textContent = `$${Math.max(0, state.maxBudget - state.spent).toFixed(3)}`;
+      $("spentVal").textContent = `$${state.spent.toFixed(3)}`;
+      $("loopsVal").textContent = String(state.loops);
+      $("savedVal").textContent = `$${state.saved.toFixed(3)}`;
+    }
+    function appendLog(cls, msg) {
+      const el = $("log");
+      if (state.seq === 1) el.innerHTML = "";
+      el.innerHTML = `<div class="${cls}">[#${state.seq}] ${msg}</div>` + el.innerHTML;
+    }
+    function reset() {
+      state = {
+        maxBudget: parseFloat($("maxBudget").value) || 0.10,
+        spent: 0, loops: 0, saved: 0,
+        maxRepeats: parseInt($("maxRepeats").value, 10) || 3,
+        history: {}, seq: 0,
+      };
+      $("log").textContent = "Session reset. Ready.";
+      render();
+    }
+    function sendCall(key, cost) {
+      state.seq++;
+      state.history[key] = (state.history[key] || 0) + 1;
+      if (state.history[key] >= state.maxRepeats) {
+        state.loops++;
+        state.saved += cost;
+        appendLog("err429", `HTTP 429 LOOP-001 — Circuit breaker tripped on "${key}" (repeat #${state.history[key]}). Saved $${cost.toFixed(3)}!`);
+        render();
+        return;
+      }
+      const rem = state.maxBudget - state.spent;
+      if (rem < cost) {
+        state.saved += cost;
+        appendLog("err402", `HTTP 402 BUDGET-001 — Atomic pre-flight hold rejected ($${cost.toFixed(3)} > remaining $${rem.toFixed(3)}).`);
+        render();
+        return;
+      }
+      const settled = cost * 0.6;
+      state.spent += settled;
+      appendLog("ok", `HTTP 200 OK — "${key}" held $${cost.toFixed(3)}, settled $${settled.toFixed(3)} (remaining $${(state.maxBudget - state.spent).toFixed(3)}).`);
+      render();
+    }
+
+    $("resetBtn").onclick = reset;
+    $("normalBtn").onclick = () => sendCall(`tool_call_${Date.now() % 10000}`, parseFloat($("callCost").value) || 0.03);
+    $("loopBtn").onclick = () => sendCall("search_docs(identical_args)", parseFloat($("callCost").value) || 0.03);
+    $("overrunBtn").onclick = () => sendCall(`heavy_batch_${Date.now() % 10000}`, 0.25);
+    render();
+  </script>
+</body>
+</html>
