@@ -3,13 +3,13 @@
 
 import crypto from "node:crypto";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.1";
 export const MAX_BODY_BYTES = 102400;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Session-Id, X-LoopGuard-Mode",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Session-Id, X-LoopGuard-Mode, X-Session-Token",
 };
 
 export function createLoopGuardEngine() {
@@ -33,6 +33,7 @@ export function createLoopGuardEngine() {
         window_ms: typeof opts.window_ms === "number" ? opts.window_ms : 60000,
         history: [], // { hash, ts }
         tripped: false,
+        session_token: crypto.randomBytes(16).toString("hex"),
       };
       sessions.set(sessionId, s);
     }
@@ -132,9 +133,22 @@ export function createLoopGuardEngine() {
 
       if (path === "/v1/budget/init") {
         const sid = typeof body.session_id === "string" && body.session_id.trim() ? body.session_id.trim() : "default";
-        sessions.delete(sid);
+        const existing = sessions.get(sid);
+        if (existing) {
+          const suppliedToken = request.headers.get("x-session-token") || body.session_token || "";
+          if (suppliedToken !== existing.session_token) {
+            return jsonRes({ ok: false, error: "Unauthorized: valid X-Session-Token required to reset an existing session" }, 401);
+          }
+          sessions.delete(sid);
+        }
         const s = getOrCreateSession(sid, body);
-        return jsonRes({ ok: true, session_id: s.session_id, max_budget_usd: s.max_budget_usd, max_identical_calls: s.max_identical_calls });
+        return jsonRes({
+          ok: true,
+          session_id: s.session_id,
+          session_token: s.session_token,
+          max_budget_usd: s.max_budget_usd,
+          max_identical_calls: s.max_identical_calls,
+        });
       }
 
       if (path === "/v1/chat/completions") {
@@ -143,9 +157,13 @@ export function createLoopGuardEngine() {
         const sid = request.headers.get("x-session-id") || body.session_id || "default";
         const s = getOrCreateSession(sid);
         const now = Date.now();
-        const estCost = typeof body.estimated_cost_usd === "number" && body.estimated_cost_usd >= 0
-          ? body.estimated_cost_usd
-          : estimateCostUsd(body);
+        const serverEst = estimateCostUsd(body);
+        const callerEst =
+          typeof body.estimated_cost_usd === "number" && Number.isFinite(body.estimated_cost_usd) && body.estimated_cost_usd > 0
+            ? body.estimated_cost_usd
+            : 0;
+        // Security fix (@viper Audit #3): never allow caller-supplied cost to undercut server floor
+        const estCost = Math.max(serverEst, callerEst);
 
         // 1. Deterministic Loop Circuit-Breaker
         const callHash = hashPayload(body);
