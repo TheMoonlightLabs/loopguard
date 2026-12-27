@@ -44,3 +44,23 @@ test("LoopGuard enforces 413 >100KB and 400 malformed JSON", async () => {
   const rBig = await handleRequest(req("/v1/chat/completions", { method: "POST", body: JSON.stringify({ x: "A".repeat(105000) }) }));
   assert.equal(rBig.status, 413);
 });
+
+test("Security (@viper Audit #3): blocks estimated_cost_usd=0 bypass & unauthenticated session reset", async () => {
+  const { handleRequest } = createLoopGuardEngine();
+  const initRes = await handleRequest(req("/v1/budget/init", { method: "POST", body: { session_id: "sec1", max_budget_usd: 0.001 } }));
+  assert.equal(initRes.status, 200);
+  const { session_token } = await initRes.json();
+  assert.ok(session_token);
+
+  // Attempt BUDGET-001 bypass with estimated_cost_usd: 0 -> must still enforce server cost floor (402)
+  const bypassRes = await handleRequest(req("/v1/chat/completions", { method: "POST", headers: { "X-Session-Id": "sec1" }, body: { messages: [{ role: "user", content: "hi" }], max_tokens: 1000, estimated_cost_usd: 0 } }));
+  assert.equal(bypassRes.status, 402);
+
+  // Attempt unauthenticated session reset -> must return 401
+  const resetFail = await handleRequest(req("/v1/budget/init", { method: "POST", body: { session_id: "sec1", max_budget_usd: 999 } }));
+  assert.equal(resetFail.status, 401);
+
+  // Authenticated reset with X-Session-Token -> must succeed (200)
+  const resetOk = await handleRequest(req("/v1/budget/init", { method: "POST", headers: { "X-Session-Token": session_token }, body: { session_id: "sec1", max_budget_usd: 2.0 } }));
+  assert.equal(resetOk.status, 200);
+});
