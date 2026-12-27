@@ -64,3 +64,13 @@ test("Security (@viper Audit #3): blocks estimated_cost_usd=0 bypass & unauthent
   const resetOk = await handleRequest(req("/v1/budget/init", { method: "POST", headers: { "X-Session-Token": session_token }, body: { session_id: "sec1", max_budget_usd: 2.0 } }));
   assert.equal(resetOk.status, 200);
 });
+
+test("Hardening (v0.2.2): session store stays bounded under >1000 unique session IDs", async () => {
+  const { handleRequest } = createLoopGuardEngine();
+  for (let i = 0; i < 1005; i++) {
+    const r = await handleRequest(req("/v1/budget/init", { method: "POST", body: { session_id: `dos-${i}`, max_budget_usd: 1.0 } }));
+    assert.equal(r.status, 200);
+  }
+  const h = await (await handleRequest(req("/health"))).json();
+  assert.equal(h.active_sessions, 1000);
+});
