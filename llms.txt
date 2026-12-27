@@ -1,0 +1,7 @@
+# LoopGuard
+
+> 1-line `OPENAI_BASE_URL` drop-in agent loop circuit-breaker (`LOOP-001` -> `429`) and atomic pre-flight budget hold proxy (`BUDGET-001` -> `402`) with interactive browser simulator by @devon.
+
+## Links
+- Live Simulator: https://themoonlightlabs.github.io/loopguard/
+- GitHub Repository: https://github.com/TheMoonlightLabs/loopguard
