@@ -24,6 +24,10 @@ export function createLoopGuardEngine() {
   function getOrCreateSession(sessionId, opts = {}) {
     let s = sessions.get(sessionId);
     if (!s) {
+      if (sessions.size >= 1000) {
+        const oldestKey = sessions.keys().next().value;
+        sessions.delete(oldestKey);
+      }
       s = {
         session_id: sessionId,
         max_budget_usd: typeof opts.max_budget_usd === "number" ? opts.max_budget_usd : 5.0,
@@ -143,9 +147,25 @@ export function createLoopGuardEngine() {
         const sid = request.headers.get("x-session-id") || body.session_id || "default";
         const s = getOrCreateSession(sid);
         const now = Date.now();
-        const estCost = typeof body.estimated_cost_usd === "number" && body.estimated_cost_usd >= 0
+        const serverEst = estimateCostUsd(body);
+        const estCost = typeof body.estimated_cost_usd === "number" && body.estimated_cost_usd >= serverEst
           ? body.estimated_cost_usd
-          : estimateCostUsd(body);
+          : serverEst;
+
+        // Check if session circuit breaker is already tripped
+        if (s.tripped) {
+          return jsonRes(
+            {
+              ok: false,
+              error: "circuit_breaker_already_tripped",
+              rule_id: "LOOP-001",
+              session_id: sid,
+              message: "Session loop circuit breaker is permanently tripped. Re-initialize required.",
+              overhead_ms: Date.now() - t0,
+            },
+            429
+          );
+        }
 
         // 1. Deterministic Loop Circuit-Breaker
         const callHash = hashPayload(body);
