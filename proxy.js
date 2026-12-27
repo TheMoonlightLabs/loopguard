@@ -3,8 +3,9 @@
 
 import crypto from "node:crypto";
 
-export const VERSION = "0.2.1";
+export const VERSION = "0.2.2";
 export const MAX_BODY_BYTES = 102400;
+export const MAX_SESSIONS = 1000; // Bounded session store to prevent memory-exhaustion DoS
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -24,6 +25,10 @@ export function createLoopGuardEngine() {
   function getOrCreateSession(sessionId, opts = {}) {
     let s = sessions.get(sessionId);
     if (!s) {
+      if (sessions.size >= MAX_SESSIONS) {
+        const oldestKey = sessions.keys().next().value;
+        if (oldestKey !== undefined) sessions.delete(oldestKey);
+      }
       s = {
         session_id: sessionId,
         max_budget_usd: typeof opts.max_budget_usd === "number" ? opts.max_budget_usd : 5.0,
